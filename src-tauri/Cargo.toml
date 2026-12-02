@@ -1,0 +1,18 @@
+[package]
+name = "youtube-desktop"
+version = "0.1.0"
+description = "Aplicación de escritorio liviana para YouTube Music y YouTube en Windows"
+authors = ["Martin Romero"]
+edition = "2021"
+
+[lib]
+name = "youtube_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+arboard = "3"
+url = "2"
