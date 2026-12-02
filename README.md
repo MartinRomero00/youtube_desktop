@@ -4,7 +4,7 @@ Aplicación de escritorio liviana para Windows desarrollada con **Tauri v2** (10
 
 ## Características principales
 
-- **Un único WebView activo a la vez:** Al cambiar entre **YouTube Music** (`https://music.youtube.com`) y **YouTube** (`https://www.youtube.com`), se crea primero la nueva ventana y se destruye la anterior con `.destroy()`, liberando de inmediato la memoria del WebView viejo.
+- **Un único WebView activo a la vez:** Cambiá al instante dentro de la misma ventana entre **YouTube Music** (`https://music.youtube.com`) y **YouTube** (`https://www.youtube.com`). Cuando necesitás purgar memoria acumulada, `Ctrl+Shift+R` crea un WebView nuevo y destruye el anterior con `.destroy()` para liberar RAM de inmediato.
 - **Compatibilidad total con Google / Premium / DRM:** Usa el User-Agent nativo y el directorio de datos por defecto de WebView2 para conservar el inicio de sesión, Widevine DRM, reproducción 1080p+, aceleración por hardware y controles multimedia nativos de Windows (SMTC).
 - **Modo Picture-in-Picture (PiP) real sin cortar el video:**
   - Mantiene la ventana compacta (`480x270`, redimensionable y arrastrable) en `always_on_top` en la esquina inferior derecha del monitor actual.

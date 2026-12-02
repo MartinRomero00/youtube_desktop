@@ -75,10 +75,38 @@ impl Default for AppState {
     }
 }
 
-/// Switches the active WebView to `mode`, creating a fresh WebView first and
-/// destroying all previous windows to immediately release WebView2 memory.
+/// Switches the active WebView to `mode` inside the existing window when one
+/// is open, or creates the initial window if none exists yet.
 pub fn switch_mode(app: &AppHandle, mode: AppMode) {
-    open_mode_with_url(app, mode, mode.url());
+    switch_to_mode_url(app, mode, mode.url());
+}
+
+fn switch_to_mode_url(app: &AppHandle, mode: AppMode, target_url: &str) {
+    let Ok(parsed_url) = Url::parse(target_url) else {
+        eprintln!("URL inválida para abrir en WebView: {target_url}");
+        return;
+    };
+
+    if let Some(win) = active_window(app) {
+        let prev_mode = {
+            let state = app.state::<Mutex<AppState>>();
+            let mut guard = state.lock().expect("AppState mutex poisoned");
+            let prev = guard.current_mode;
+            guard.current_mode = mode;
+            prev
+        };
+
+        if prev_mode == AppMode::YouTube && mode == AppMode::Music {
+            remove_pip_css(&win);
+        }
+
+        let _ = win.set_title(mode.window_title());
+        let _ = win.navigate(parsed_url);
+        show_and_focus(&win);
+        return;
+    }
+
+    open_mode_with_url(app, mode, target_url);
 }
 
 fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
@@ -86,6 +114,13 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
         eprintln!("URL inválida para abrir en WebView: {target_url}");
         return;
     };
+
+    let prev_geometry = active_window(app).map(|win| {
+        let maximized = win.is_maximized().unwrap_or(false);
+        let size = if maximized { None } else { win.inner_size().ok() };
+        let pos = if maximized { None } else { win.outer_position().ok() };
+        (maximized, size, pos)
+    });
 
     let new_label = {
         let state = app.state::<Mutex<AppState>>();
@@ -101,9 +136,12 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
     let mut builder = WebviewWindowBuilder::new(app, &new_label, WebviewUrl::External(parsed_url))
         .title(mode.window_title())
         .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-        .center()
         .resizable(true)
         .focused(true);
+
+    if prev_geometry.is_none() {
+        builder = builder.center();
+    }
 
     if let Ok(window_menu) = build_app_menu(app) {
         builder = builder.menu(window_menu);
@@ -116,6 +154,18 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
             return;
         }
     };
+
+    if let Some((maximized, prev_size, prev_pos)) = prev_geometry {
+        if let Some(size) = prev_size {
+            let _ = new_window.set_size(Size::Physical(size));
+        }
+        if let Some(pos) = prev_pos {
+            let _ = new_window.set_position(Position::Physical(pos));
+        }
+        if maximized {
+            let _ = new_window.maximize();
+        }
+    }
 
     configure_webview(&new_window, app);
 
@@ -212,7 +262,7 @@ fn configure_webview(window: &WebviewWindow, app: &AppHandle) {
                     if let Some(action_id) = action {
                         let _ = args.SetHandled(true);
                         let app_clone = app_handle.clone();
-                        let _ = app_handle.run_on_main_thread(move || {
+                        std::thread::spawn(move || {
                             handle_menu_action(&app_clone, action_id);
                         });
                     }
@@ -439,7 +489,7 @@ fn enter_pip(app: &AppHandle, win: &WebviewWindow, current_mode: AppMode) {
     let _ = win.set_focus();
 }
 
-fn exit_pip(win: &WebviewWindow, prev: PipState) {
+fn remove_pip_css(win: &WebviewWindow) {
     let cleanup_script = r#"
 (() => {
   const style = document.getElementById('yt-desktop-pip-style');
@@ -448,6 +498,10 @@ fn exit_pip(win: &WebviewWindow, prev: PipState) {
 })();
 "#;
     let _ = win.eval(cleanup_script);
+}
+
+fn exit_pip(win: &WebviewWindow, prev: PipState) {
+    remove_pip_css(win);
     let _ = win.set_always_on_top(false);
 
     if let Some(size) = prev.prev_size {
@@ -549,21 +603,7 @@ fn open_clipboard_link(app: &AppHandle) {
         return;
     };
 
-    let current_mode = {
-        let state = app.state::<Mutex<AppState>>();
-        let guard = state.lock().expect("AppState mutex poisoned");
-        guard.current_mode
-    };
-
-    if current_mode == target_mode {
-        if let Some(win) = active_window(app) {
-            let _ = win.navigate(parsed_url);
-            show_and_focus(&win);
-            return;
-        }
-    }
-
-    open_mode_with_url(app, target_mode, parsed_url.as_str());
+    switch_to_mode_url(app, target_mode, parsed_url.as_str());
 }
 
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -707,7 +747,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                toggle_window_visibility(tray.app_handle());
+                let app_handle = tray.app_handle().clone();
+                std::thread::spawn(move || {
+                    toggle_window_visibility(&app_handle);
+                });
             }
         });
 
@@ -746,7 +789,7 @@ pub fn run() {
         .on_menu_event(|app, event| {
             let app_handle = app.clone();
             let id = event.id().as_ref().to_string();
-            let _ = app.run_on_main_thread(move || {
+            std::thread::spawn(move || {
                 handle_menu_action(&app_handle, &id);
             });
         })
