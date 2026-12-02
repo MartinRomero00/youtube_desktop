@@ -98,15 +98,18 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
         label
     };
 
-    let build_result = WebviewWindowBuilder::new(app, &new_label, WebviewUrl::External(parsed_url))
+    let mut builder = WebviewWindowBuilder::new(app, &new_label, WebviewUrl::External(parsed_url))
         .title(mode.window_title())
         .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
         .center()
         .resizable(true)
-        .focused(true)
-        .build();
+        .focused(true);
 
-    let new_window = match build_result {
+    if let Ok(window_menu) = build_app_menu(app) {
+        builder = builder.menu(window_menu);
+    }
+
+    let new_window = match builder.build() {
         Ok(win) => win,
         Err(err) => {
             eprintln!("Error creando WebviewWindow {new_label}: {err}");
@@ -114,10 +117,13 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
         }
     };
 
-    // Destroy previous windows AFTER the new one exists so Tauri never exits
-    // and the CloseRequested minimize-to-tray handler is bypassed.
+    configure_webview(&new_window, app);
+
+    // Detach each old window's HMENU before calling destroy() so Win32 DestroyWindow
+    // never invalidates menu state, and bypass CloseRequested minimize-to-tray.
     for (label, win) in app.webview_windows() {
         if label != new_label {
+            let _ = win.remove_menu();
             let _ = win.destroy();
         }
     }
@@ -125,6 +131,129 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
     let _ = new_window.show();
     let _ = new_window.set_focus();
 }
+
+#[cfg(windows)]
+fn configure_webview(window: &WebviewWindow, app: &AppHandle) {
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Settings6, COREWEBVIEW2_KEY_EVENT_KIND,
+            COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+            COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        },
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_F11, VK_MENU, VK_NUMPAD1, VK_NUMPAD2, VK_SHIFT,
+    };
+    use windows_core::Interface;
+
+    let app_handle = app.clone();
+    let _ = window.with_webview(move |webview| {
+        let controller = webview.controller();
+
+        unsafe {
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    let _ = settings.SetIsStatusBarEnabled(false);
+                    if let Ok(settings6) = settings.cast::<ICoreWebView2Settings6>() {
+                        let _ = settings6.SetIsSwipeNavigationEnabled(false);
+                    }
+                }
+            }
+
+            let handler = AcceleratorKeyPressedEventHandler::create(Box::new(
+                move |_controller, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                    if args.KeyEventKind(&mut kind).is_err() {
+                        return Ok(());
+                    }
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                    {
+                        return Ok(());
+                    }
+
+                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    if args.PhysicalKeyStatus(&mut status).is_err() || status.WasKeyDown.as_bool() {
+                        return Ok(());
+                    }
+
+                    let mut vk = 0u32;
+                    if args.VirtualKey(&mut vk).is_err() {
+                        return Ok(());
+                    }
+
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    let alt = status.IsMenuKeyDown.as_bool()
+                        || GetKeyState(VK_MENU.0 as i32) < 0;
+
+                    let action = match (ctrl, shift, alt, vk) {
+                        (true, false, false, k) if k == b'1' as u32 || k == VK_NUMPAD1.0 as u32 => {
+                            Some(MENU_MODE_MUSIC)
+                        }
+                        (true, false, false, k) if k == b'2' as u32 || k == VK_NUMPAD2.0 as u32 => {
+                            Some(MENU_MODE_YOUTUBE)
+                        }
+                        (false, false, true, k) if k == b'P' as u32 => Some(MENU_TOGGLE_PIP),
+                        (false, false, false, k) if k == VK_F11.0 as u32 => {
+                            Some(MENU_TOGGLE_FULLSCREEN)
+                        }
+                        (true, true, false, k) if k == b'V' as u32 => Some(MENU_OPEN_CLIPBOARD),
+                        (true, true, false, k) if k == b'R' as u32 => Some(MENU_FREE_RAM),
+                        (true, false, false, k) if k == b'Q' as u32 => Some(MENU_QUIT),
+                        _ => None,
+                    };
+
+                    if let Some(action_id) = action {
+                        let _ = args.SetHandled(true);
+                        let app_clone = app_handle.clone();
+                        let _ = app_handle.run_on_main_thread(move || {
+                            handle_menu_action(&app_clone, action_id);
+                        });
+                    }
+
+                    Ok(())
+                },
+            ));
+
+            let mut token = 0i64;
+            let _ = controller.add_AcceleratorKeyPressed(&handler, &mut token);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn configure_webview(_window: &WebviewWindow, _app: &AppHandle) {}
+
+#[cfg(windows)]
+fn set_webview_memory_level(window: &WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let _ = window.with_webview(move |webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let level = if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = core19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn set_webview_memory_level(_window: &WebviewWindow, _low: bool) {}
 
 fn active_window(app: &AppHandle) -> Option<WebviewWindow> {
     let label = {
@@ -142,6 +271,18 @@ fn active_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.webview_windows().into_values().next()
 }
 
+fn show_and_focus(win: &WebviewWindow) {
+    set_webview_memory_level(win, false);
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+}
+
+fn hide_to_tray(win: &WebviewWindow) {
+    let _ = win.hide();
+    set_webview_memory_level(win, true);
+}
+
 fn toggle_window_visibility(app: &AppHandle) {
     let Some(win) = active_window(app) else {
         let mode = app
@@ -157,17 +298,15 @@ fn toggle_window_visibility(app: &AppHandle) {
     let is_minimized = win.is_minimized().unwrap_or(false);
 
     if is_visible && !is_minimized {
-        let _ = win.hide();
+        hide_to_tray(&win);
     } else {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
+        show_and_focus(&win);
     }
 }
 
 fn hide_active_window(app: &AppHandle) {
     if let Some(win) = active_window(app) {
-        let _ = win.hide();
+        hide_to_tray(&win);
     }
 }
 
@@ -192,7 +331,7 @@ fn toggle_fullscreen(app: &AppHandle) {
         return;
     };
 
-    let _ = win.show();
+    show_and_focus(&win);
     let is_fs = win.is_fullscreen().unwrap_or(false);
     let _ = win.set_fullscreen(!is_fs);
 }
@@ -202,8 +341,7 @@ fn toggle_pip(app: &AppHandle) {
         return;
     };
 
-    let _ = win.show();
-    let _ = win.unminimize();
+    show_and_focus(&win);
 
     let (currently_active, current_mode, saved_pip) = {
         let state = app.state::<Mutex<AppState>>();
@@ -420,9 +558,7 @@ fn open_clipboard_link(app: &AppHandle) {
     if current_mode == target_mode {
         if let Some(win) = active_window(app) {
             let _ = win.navigate(parsed_url);
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
+            show_and_focus(&win);
             return;
         }
     }
@@ -603,19 +739,25 @@ pub fn run() {
         .manage(Mutex::new(AppState::default()))
         .setup(|app| {
             let handle = app.handle();
-            let menu = build_app_menu(handle)?;
-            app.set_menu(menu)?;
             setup_tray(handle)?;
             switch_mode(handle, AppMode::Music);
             Ok(())
         })
         .on_menu_event(|app, event| {
-            handle_menu_action(app, event.id().as_ref());
+            let app_handle = app.clone();
+            let id = event.id().as_ref().to_string();
+            let _ = app.run_on_main_thread(move || {
+                handle_menu_action(&app_handle, &id);
+            });
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                if let Some(webview_win) = window.app_handle().get_webview_window(window.label()) {
+                    hide_to_tray(&webview_win);
+                } else {
+                    let _ = window.hide();
+                }
             }
         })
         .run(tauri::generate_context!())
