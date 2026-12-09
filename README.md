@@ -10,7 +10,7 @@ Aplicación de escritorio liviana para Windows desarrollada con **Tauri v2** (10
   - Mantiene la ventana compacta (`480x270`, redimensionable y arrastrable) en `always_on_top` en la esquina inferior derecha del monitor actual.
   - En `youtube.com`, aísla el reproductor (`#movie_player` / `.html5-video-player`) con CSS inyectado respetando Trusted Types (sin `innerHTML`), conservando los controles nativos al pasar el mouse.
   - En `music.youtube.com`, funciona como mini-reproductor flotante.
-- **Bandeja del sistema (System Tray) y reproducción en segundo plano:** Al cerrar la ventana con la `X`, la app se oculta en la bandeja para que la música siga sonando. Un clic izquierdo sobre el ícono alterna mostrar u ocultar la ventana.
+- **Bandeja del sistema (System Tray) y reproducción en segundo plano:** Podés ocultar la ventana desde **Ventana -> Minimizar a la bandeja** o haciendo clic izquierdo sobre el ícono del tray para que la música siga sonando. Al cerrar con la `X` de la ventana, la aplicación se cierra por completo.
 - **Volumen con la rueda del mouse (YouTube):** Al desplazar la rueda sobre el reproductor de video en YouTube, sube o baja el volumen en pasos de `1%` con indicador visual en pantalla.
 - **Zoom al 90% por defecto:** Inicia al `90%` y habilita los atajos nativos de zoom (`Ctrl +`, `Ctrl -`, `Ctrl 0` y `Ctrl + rueda`), además de la opción *Zoom al 90% (Por defecto)* en el menú *Ventana*.
 - **Abrir link desde el portapapeles:** Lee el portapapeles directamente desde Rust (`arboard`) y abre URLs válidas de `music.youtube.com`, `youtube.com` o `youtu.be` en el modo correspondiente.

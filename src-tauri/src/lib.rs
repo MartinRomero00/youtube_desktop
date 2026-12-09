@@ -987,13 +987,8 @@ pub fn run() {
             });
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                if let Some(webview_win) = window.app_handle().get_webview_window(window.label()) {
-                    hide_to_tray(&webview_win);
-                } else {
-                    let _ = window.hide();
-                }
+            if let WindowEvent::CloseRequested { .. } = event {
+                window.app_handle().exit(0);
             }
         })
         .run(tauri::generate_context!())
