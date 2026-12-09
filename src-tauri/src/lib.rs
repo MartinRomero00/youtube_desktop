@@ -4,6 +4,7 @@ use arboard::Clipboard;
 use tauri::{
     menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::PageLoadEvent,
     AppHandle, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -14,6 +15,7 @@ const MENU_MODE_MUSIC: &str = "mode_music";
 const MENU_MODE_YOUTUBE: &str = "mode_youtube";
 const MENU_TOGGLE_PIP: &str = "toggle_pip";
 const MENU_TOGGLE_FULLSCREEN: &str = "toggle_fullscreen";
+const MENU_RESET_ZOOM: &str = "reset_zoom";
 const MENU_OPEN_CLIPBOARD: &str = "open_clipboard";
 const MENU_FREE_RAM: &str = "free_ram";
 const MENU_HIDE_TO_TRAY: &str = "hide_to_tray";
@@ -21,38 +23,157 @@ const MENU_QUIT: &str = "quit";
 
 const DEFAULT_WIDTH: f64 = 1280.0;
 const DEFAULT_HEIGHT: f64 = 800.0;
+const DEFAULT_ZOOM: f64 = 0.9;
 const PIP_WIDTH: f64 = 480.0;
 const PIP_HEIGHT: f64 = 270.0;
 const PIP_MARGIN_LOGICAL: f64 = 16.0;
 
-const MUSIC_ENHANCER_SCRIPT: &str = r#"
+const PAGE_ENHANCER_SCRIPT: &str = r#"
 (() => {
-  if (window.location.hostname !== 'music.youtube.com') return;
+  const host = window.location.hostname;
 
-  const PERF_STYLE_ID = 'yt-desktop-music-perf-style';
+  if (host === 'music.youtube.com') {
+    const PERF_STYLE_ID = 'yt-desktop-music-perf-style';
 
-  function injectPerfStyles() {
-    if (document.getElementById(PERF_STYLE_ID)) return;
-    const style = document.createElement('style');
-    style.id = PERF_STYLE_ID;
-    style.textContent = `
-      ytmusic-player-queue-item,
-      ytmusic-responsive-list-item-renderer {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 56px;
-      }
-      ytmusic-two-row-item-renderer {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 240px;
-      }
-    `;
-    (document.head || document.documentElement).appendChild(style);
+    function injectPerfStyles() {
+      if (document.getElementById(PERF_STYLE_ID)) return;
+      const style = document.createElement('style');
+      style.id = PERF_STYLE_ID;
+      style.textContent = `
+        ytmusic-player-queue-item,
+        ytmusic-responsive-list-item-renderer {
+          content-visibility: auto;
+          contain-intrinsic-size: auto 56px;
+        }
+        ytmusic-two-row-item-renderer {
+          content-visibility: auto;
+          contain-intrinsic-size: auto 240px;
+        }
+      `;
+      (document.head || document.documentElement).appendChild(style);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', injectPerfStyles, { once: true });
+    } else {
+      injectPerfStyles();
+    }
+    return;
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', injectPerfStyles, { once: true });
-  } else {
-    injectPerfStyles();
+  if (host === 'www.youtube.com' || host === 'youtube.com' || host === 'm.youtube.com') {
+    const HUD_ID = 'yt-desktop-volume-hud';
+    const HUD_STYLE_ID = 'yt-desktop-volume-style';
+    let hudTimer = null;
+    let wheelAccum = 0;
+    let lastWheelAt = 0;
+
+    function ensureHudStyles() {
+      if (document.getElementById(HUD_STYLE_ID)) return;
+      const style = document.createElement('style');
+      style.id = HUD_STYLE_ID;
+      style.textContent = `
+        #${HUD_ID} {
+          position: absolute;
+          top: 16px;
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 2147483647;
+          pointer-events: none;
+          background: rgba(15, 15, 15, 0.82);
+          color: #ffffff;
+          font-family: Roboto, Arial, sans-serif;
+          font-size: 14px;
+          font-weight: 500;
+          padding: 6px 14px;
+          border-radius: 18px;
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          opacity: 0;
+          transition: opacity 0.14s ease;
+        }
+        #${HUD_ID}[data-visible="true"] {
+          opacity: 1;
+        }
+      `;
+      (document.head || document.documentElement).appendChild(style);
+    }
+
+    function showVolumeHud(player, volume) {
+      ensureHudStyles();
+      let hud = player.querySelector(`#${HUD_ID}`);
+      if (!hud) {
+        hud = document.createElement('div');
+        hud.id = HUD_ID;
+        player.appendChild(hud);
+      }
+      hud.textContent = volume === 0 ? 'Silencio (0%)' : `Volumen: ${volume}%`;
+      hud.dataset.visible = 'true';
+      if (hudTimer) clearTimeout(hudTimer);
+      hudTimer = setTimeout(() => {
+        hud.dataset.visible = 'false';
+      }, 900);
+    }
+
+    document.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (!target) return;
+
+        const player = target.closest('#movie_player');
+        if (!player || target.closest('ytd-video-preview, #inline-preview-player')) return;
+
+        const dy = e.deltaY;
+        if (!dy) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const now = Date.now();
+        if (now - lastWheelAt > 300) {
+          wheelAccum = 0;
+        }
+        lastWheelAt = now;
+
+        let step = 0;
+        if (e.deltaMode !== 0 || Math.abs(dy) >= 20) {
+          step = dy < 0 ? 1 : -1;
+          wheelAccum = 0;
+        } else {
+          wheelAccum += dy;
+          if (Math.abs(wheelAccum) >= 25) {
+            step = wheelAccum < 0 ? 1 : -1;
+            wheelAccum = 0;
+          }
+        }
+        if (step === 0) return;
+
+        const video = player.querySelector('video');
+        const currentVol =
+          typeof player.getVolume === 'function'
+            ? Math.round(player.getVolume())
+            : Math.round((video ? video.volume : 1) * 100);
+
+        if (step > 0) {
+          if (typeof player.isMuted === 'function' && player.isMuted() && typeof player.unMute === 'function') {
+            player.unMute();
+          } else if (video && video.muted) {
+            video.muted = false;
+          }
+        }
+
+        const nextVol = Math.max(0, Math.min(100, currentVol + step));
+        if (typeof player.setVolume === 'function') {
+          player.setVolume(nextVol);
+        } else if (video) {
+          video.volume = nextVol / 100;
+        }
+
+        showVolumeHud(player, nextVol);
+      },
+      { passive: false, capture: true }
+    );
   }
 })();
 "#;
@@ -93,6 +214,7 @@ struct AppState {
     current_mode: AppMode,
     window_counter: u64,
     active_label: Option<String>,
+    last_zoom_host: Option<String>,
     pip: PipState,
 }
 
@@ -102,6 +224,7 @@ impl Default for AppState {
             current_mode: AppMode::Music,
             window_counter: 0,
             active_label: None,
+            last_zoom_host: None,
             pip: PipState::default(),
         }
     }
@@ -161,14 +284,36 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
         let label = format!("main-{}", guard.window_counter);
         guard.current_mode = mode;
         guard.active_label = Some(label.clone());
+        guard.last_zoom_host = parsed_url.host_str().map(str::to_ascii_lowercase);
         guard.pip = PipState::default();
         label
     };
 
+    let page_load_app = app.clone();
     let mut builder = WebviewWindowBuilder::new(app, &new_label, WebviewUrl::External(parsed_url))
         .title(mode.window_title())
         .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-        .initialization_script(MUSIC_ENHANCER_SCRIPT)
+        .initialization_script(PAGE_ENHANCER_SCRIPT)
+        .zoom_hotkeys_enabled(true)
+        .on_page_load(move |window, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                if let Some(host) = payload.url().host_str().map(str::to_ascii_lowercase) {
+                    let should_apply = {
+                        let state = page_load_app.state::<Mutex<AppState>>();
+                        let mut guard = state.lock().expect("AppState mutex poisoned");
+                        if guard.last_zoom_host.as_deref() != Some(host.as_str()) {
+                            guard.last_zoom_host = Some(host);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_apply {
+                        let _ = window.set_zoom(DEFAULT_ZOOM);
+                    }
+                }
+            }
+        })
         .resizable(true)
         .focused(true);
 
@@ -201,6 +346,7 @@ fn open_mode_with_url(app: &AppHandle, mode: AppMode, target_url: &str) {
     }
 
     configure_webview(&new_window, app);
+    let _ = new_window.set_zoom(DEFAULT_ZOOM);
 
     // Detach each old window's HMENU before calling destroy() so Win32 DestroyWindow
     // never invalidates menu state, and bypass CloseRequested minimize-to-tray.
@@ -695,6 +841,13 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             Some("F11"),
         )?)
+        .item(&MenuItem::with_id(
+            app,
+            MENU_RESET_ZOOM,
+            "Zoom al 90% (Por defecto)",
+            true,
+            None::<&str>,
+        )?)
         .separator()
         .item(&MenuItem::with_id(
             app,
@@ -795,6 +948,12 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn reset_zoom_default(app: &AppHandle) {
+    if let Some(win) = active_window(app) {
+        let _ = win.set_zoom(DEFAULT_ZOOM);
+    }
+}
+
 fn handle_menu_action(app: &AppHandle, id: &str) {
     match id {
         MENU_SHOW_HIDE => toggle_window_visibility(app),
@@ -802,6 +961,7 @@ fn handle_menu_action(app: &AppHandle, id: &str) {
         MENU_MODE_YOUTUBE => switch_mode(app, AppMode::YouTube),
         MENU_TOGGLE_PIP => toggle_pip(app),
         MENU_TOGGLE_FULLSCREEN => toggle_fullscreen(app),
+        MENU_RESET_ZOOM => reset_zoom_default(app),
         MENU_OPEN_CLIPBOARD => open_clipboard_link(app),
         MENU_FREE_RAM => reload_free_ram(app),
         MENU_HIDE_TO_TRAY => hide_active_window(app),

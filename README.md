@@ -11,6 +11,8 @@ Aplicación de escritorio liviana para Windows desarrollada con **Tauri v2** (10
   - En `youtube.com`, aísla el reproductor (`#movie_player` / `.html5-video-player`) con CSS inyectado respetando Trusted Types (sin `innerHTML`), conservando los controles nativos al pasar el mouse.
   - En `music.youtube.com`, funciona como mini-reproductor flotante.
 - **Bandeja del sistema (System Tray) y reproducción en segundo plano:** Al cerrar la ventana con la `X`, la app se oculta en la bandeja para que la música siga sonando. Un clic izquierdo sobre el ícono alterna mostrar u ocultar la ventana.
+- **Volumen con la rueda del mouse (YouTube):** Al desplazar la rueda sobre el reproductor de video en YouTube, sube o baja el volumen en pasos de `1%` con indicador visual en pantalla.
+- **Zoom al 90% por defecto:** Inicia al `90%` y habilita los atajos nativos de zoom (`Ctrl +`, `Ctrl -`, `Ctrl 0` y `Ctrl + rueda`), además de la opción *Zoom al 90% (Por defecto)* en el menú *Ventana*.
 - **Abrir link desde el portapapeles:** Lee el portapapeles directamente desde Rust (`arboard`) y abre URLs válidas de `music.youtube.com`, `youtube.com` o `youtu.be` en el modo correspondiente.
 
 ## Atajos de teclado
@@ -23,6 +25,7 @@ Aplicación de escritorio liviana para Windows desarrollada con **Tauri v2** (10
 | `F11` | Alternar pantalla completa |
 | `Ctrl+Shift+V` | Abrir link de YouTube desde el portapapeles |
 | `Ctrl+Shift+R` | **Liberar RAM / Recargar** (recrea el WebView actual) |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom o restablecer al `100%` (menú *Ventana* vuelve a `90%`) |
 | `Ctrl+Q` | Salir completamente de la aplicación |
 
 ## Requisitos
